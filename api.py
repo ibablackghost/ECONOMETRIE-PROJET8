@@ -68,10 +68,7 @@ app.add_middleware(
 
 
 class PredictRequest(BaseModel):
-    r_lag1: float = Field(..., description="Rendement semaine t-1")
-    r_lag4: float = Field(..., description="Rendement semaine t-4")
     vol_4: float = Field(..., ge=0, description="Volatilité rolling 4 semaines (t-1)")
-    vol_chg: float = Field(..., description="Variation relative du volume (lag 1)")
 
 
 class PredictResponse(BaseModel):
@@ -237,12 +234,7 @@ def serie() -> list[dict[str, Any]]:
 
 @app.post("/api/predict", response_model=PredictResponse)
 def predict(body: PredictRequest) -> PredictResponse:
-    result = predire(
-        r_lag1=body.r_lag1,
-        r_lag4=body.r_lag4,
-        vol_4=body.vol_4,
-        vol_chg=body.vol_chg,
-    )
+    result = predire(vol_4=body.vol_4)
     return PredictResponse(**result)
 
 

@@ -29,8 +29,9 @@ DATA_PATH = DATA_DIR / DEFAULT_NAME
 QUANTILE_SEUIL = 0.10  # 10e centile des rendements (apprentissage uniquement)
 SPLIT = (0.60, 0.20, 0.20)  # apprentissage / validation / test
 RANDOM_SEED = 42
-FORMULE_FINALE = "y ~ r_lag1 + r_lag4 + vol_4 + vol_chg"
-PREDICTEURS = ["r_lag1", "r_lag4", "vol_4", "vol_chg"]
+# Modèle final simplifié (ch.4 LR) : seul vol_4 apporte de l'info sur Sika
+FORMULE_FINALE = "y ~ vol_4"
+PREDICTEURS = ["vol_4"]
 
 # Fichier CSV actif (modifiable via API upload)
 _active_data_path: Path = DATA_PATH
@@ -438,15 +439,12 @@ def recharger_modele() -> dict[str, Any]:
 def features_semaine_suivante(hebdo: pd.DataFrame) -> dict[str, Any]:
     """
     Construit les prédicteurs pour la semaine *après* la dernière semaine observée.
-    Même logique que construire_features (lags / rolling), appliquée en t = T+1.
+    Même logique que construire_features (rolling vol_4), appliquée en t = T+1.
     """
     if len(hebdo) < 4:
         raise ValueError("Il faut au moins 4 semaines pour prévoir la suivante.")
 
     r = hebdo["r"]
-    vol = hebdo["Volume"]
-    vol_chg_last = vol.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0).iloc[-1]
-
     derniere = hebdo.index.max()
     # Semaines agrégées en W-FRI → la suivante est +1 semaine
     cible = (derniere + pd.Timedelta(weeks=1)).date()
@@ -454,39 +452,21 @@ def features_semaine_suivante(hebdo: pd.DataFrame) -> dict[str, Any]:
     return {
         "derniere_semaine_observee": str(derniere.date()),
         "semaine_cible": str(cible),
-        "r_lag1": float(r.iloc[-1]),
-        "r_lag4": float(r.iloc[-4]),
         "vol_4": float(r.iloc[-4:].std(ddof=1)),
-        "vol_chg": float(vol_chg_last),
     }
 
 
-def predire(
-    r_lag1: float,
-    r_lag4: float,
-    vol_4: float,
-    vol_chg: float,
-) -> dict[str, Any]:
+def predire(vol_4: float) -> dict[str, Any]:
     bundle = get_bundle()
     model = bundle["model"]
     seuil = bundle["seuil_decision"]
-    X = pd.DataFrame([{
-        "r_lag1": r_lag1,
-        "r_lag4": r_lag4,
-        "vol_4": vol_4,
-        "vol_chg": vol_chg,
-    }])
+    X = pd.DataFrame([{"vol_4": vol_4}])
     proba = float(model.predict(X).iloc[0])
     return {
         "proba": proba,
         "seuil_decision": seuil,
         "alerte": proba > seuil,
-        "inputs": {
-            "r_lag1": r_lag1,
-            "r_lag4": r_lag4,
-            "vol_4": vol_4,
-            "vol_chg": vol_chg,
-        },
+        "inputs": {"vol_4": vol_4},
     }
 
 
