@@ -24,7 +24,8 @@ from statsmodels.stats.outliers_influence import variance_inflation_factor
 # ---------------------------------------------------------------------------
 DATA_DIR = Path(__file__).resolve().parent / "data"
 SYNTHETIC_NAME = "brvm_composite_synthetique.csv"
-DATA_PATH = DATA_DIR / SYNTHETIC_NAME
+DEFAULT_NAME = "brvm_composite_sika.csv"  # données réelles Sikafinance (depuis 2014)
+DATA_PATH = DATA_DIR / DEFAULT_NAME
 QUANTILE_SEUIL = 0.10  # 10e centile des rendements (apprentissage uniquement)
 SPLIT = (0.60, 0.20, 0.20)  # apprentissage / validation / test
 RANDOM_SEED = 42
@@ -256,7 +257,9 @@ def construire_features(hebdo: pd.DataFrame, seuil: float) -> pd.DataFrame:
     df["vol_4"] = df["r"].shift(1).rolling(4).std()
     df["vol_8"] = df["r"].shift(1).rolling(8).std()
     df["vol_log"] = np.log1p(df["Volume"].shift(1))
-    df["vol_chg"] = df["Volume"].pct_change().shift(1)
+    # Volume=0 → pct_change produit ±inf : traité comme valeur atypique (§3.5)
+    vol_chg = df["Volume"].pct_change().replace([np.inf, -np.inf], np.nan)
+    df["vol_chg"] = vol_chg.fillna(0).shift(1)
 
     rng = np.random.default_rng(RANDOM_SEED)
     bruit = rng.normal(0, 0.01, len(df))
@@ -344,6 +347,10 @@ def entrainer(data_path: Path | None = None) -> dict[str, Any]:
         for i in hebdo.index
     ]
 
+    prevision = prevoir_semaine_suivante(
+        hebdo=hebdo, model=m4, seuil_decision=seuil_dec,
+    )
+
     payload = {
         "meta": {
             "source": str(path.name),
@@ -401,6 +408,7 @@ def entrainer(data_path: Path | None = None) -> dict[str, Any]:
             },
         },
         "serie": series,
+        "prevision": prevision,
     }
 
     return {
@@ -408,6 +416,7 @@ def entrainer(data_path: Path | None = None) -> dict[str, Any]:
         "model_initial": m1,
         "seuil_decision": seuil_dec,
         "payload": payload,
+        "hebdo": hebdo,
         "A": A,
         "V": V,
         "T": T,
@@ -424,6 +433,32 @@ def recharger_modele() -> dict[str, Any]:
     """Force un nouvel entraînement sur le CSV actif."""
     get_bundle.cache_clear()
     return get_bundle()
+
+
+def features_semaine_suivante(hebdo: pd.DataFrame) -> dict[str, Any]:
+    """
+    Construit les prédicteurs pour la semaine *après* la dernière semaine observée.
+    Même logique que construire_features (lags / rolling), appliquée en t = T+1.
+    """
+    if len(hebdo) < 4:
+        raise ValueError("Il faut au moins 4 semaines pour prévoir la suivante.")
+
+    r = hebdo["r"]
+    vol = hebdo["Volume"]
+    vol_chg_last = vol.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0).iloc[-1]
+
+    derniere = hebdo.index.max()
+    # Semaines agrégées en W-FRI → la suivante est +1 semaine
+    cible = (derniere + pd.Timedelta(weeks=1)).date()
+
+    return {
+        "derniere_semaine_observee": str(derniere.date()),
+        "semaine_cible": str(cible),
+        "r_lag1": float(r.iloc[-1]),
+        "r_lag4": float(r.iloc[-4]),
+        "vol_4": float(r.iloc[-4:].std(ddof=1)),
+        "vol_chg": float(vol_chg_last),
+    }
 
 
 def predire(
@@ -452,6 +487,34 @@ def predire(
             "vol_4": vol_4,
             "vol_chg": vol_chg,
         },
+    }
+
+
+def prevoir_semaine_suivante(
+    hebdo: pd.DataFrame | None = None,
+    model=None,
+    seuil_decision: float | None = None,
+) -> dict[str, Any]:
+    """Prévision réelle : dernière semaine Sika → proba de forte baisse la suivante."""
+    if hebdo is None or model is None or seuil_decision is None:
+        bundle = get_bundle()
+        if hebdo is None:
+            hebdo = charger_hebdo(get_active_data_path())
+        if model is None:
+            model = bundle["model"]
+        if seuil_decision is None:
+            seuil_decision = bundle["seuil_decision"]
+
+    feats = features_semaine_suivante(hebdo)
+    X = pd.DataFrame([{k: feats[k] for k in PREDICTEURS}])
+    proba = float(model.predict(X).iloc[0])
+    return {
+        "derniere_semaine_observee": feats["derniere_semaine_observee"],
+        "semaine_cible": feats["semaine_cible"],
+        "inputs": {k: feats[k] for k in PREDICTEURS},
+        "proba": proba,
+        "seuil_decision": float(seuil_decision),
+        "alerte": bool(proba > seuil_decision),
     }
 
 
@@ -568,23 +631,22 @@ def main():
     or_table.columns = ["OR", "IC_inf", "IC_sup"]
     print(or_table.round(3))
 
-    # ---- Chapitre 7 : prévision d'une semaine type ----
+    # ---- Chapitre 7 : prévision réelle (dernière semaine Sika → suivante) ----
     print("\n" + "-" * 70)
-    print("CHAPITRE 7 — Prévision (semaine fictive)")
+    print("CHAPITRE 7 — Prévision (semaine suivante, données réelles)")
     print("-" * 70)
-    nouveau = pd.DataFrame({
-        "r_lag1": [-0.02],
-        "r_lag4": [0.01],
-        "vol_4": [0.025],
-        "vol_chg": [0.15],
-    })
-    pd_hat = float(m4.predict(nouveau).iloc[0])
-    print(f"P(forte baisse semaine suivante) = {pd_hat:.1%}")
-    print(f"Décision au seuil {seuil_dec:.3f} : "
-          f"{'ALERTE risque' if pd_hat > seuil_dec else 'pas d’alerte'}")
+    prev = p["prevision"]
+    print(f"Dernière semaine observée : {prev['derniere_semaine_observee']}")
+    print(f"Semaine cible             : {prev['semaine_cible']}")
+    print("Inputs (issus de Sika) :")
+    for k, v in prev["inputs"].items():
+        print(f"  {k:8s} = {v:.6f}")
+    print(f"P(forte baisse semaine suivante) = {prev['proba']:.1%}")
+    print(f"Décision au seuil {prev['seuil_decision']:.3f} : "
+          f"{'ALERTE risque' if prev['alerte'] else 'pas d’alerte'}")
 
     print("\n" + "=" * 70)
-    print("Terminé. Remplace data/brvm_composite_synthetique.csv par tes vraies données.")
+    print(f"Terminé. Source active : {m['source']}")
     print("=" * 70)
 
 

@@ -9,16 +9,22 @@ Docs interactives : http://127.0.0.1:8001/docs
 
 from __future__ import annotations
 
+import copy
 import re
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import pandas as pd
+import statsmodels.formula.api as smf
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from scipy import stats
 
 from brvm import (
     DATA_DIR,
+    FORMULE_FINALE,
     PREDICTEURS,
     get_active_data_path,
     get_bundle,
@@ -27,7 +33,15 @@ from brvm import (
     recharger_modele,
     reset_to_synthetic,
     set_active_data_path,
+    test_lr,
 )
+
+# Enrichissement dashboard uniquement (ne modifie pas brvm.py / code cours)
+FORMULE_INITIALE = "y ~ r_lag1 + r_lag2 + r_lag4 + vol_4 + vol_8 + vol_log + vol_chg"
+VARS_BIVARIEES = [
+    "r_lag1", "r_lag2", "r_lag4", "vol_4", "vol_8",
+    "vol_log", "vol_chg", "stress_int",
+]
 
 app = FastAPI(
     title="BRVM Composite — API risque",
@@ -104,9 +118,111 @@ def meta() -> dict[str, Any]:
     }
 
 
+def _build_analyse(bundle: dict[str, Any]) -> dict[str, Any]:
+    """Construit le bloc pédagogique pour le front, hors brvm.py."""
+    payload = bundle["payload"]
+    meta = payload["meta"]
+    A = bundle["A"]
+    m1 = bundle["model_initial"]
+    m4 = bundle["model"]
+    seuil_dec = bundle["seuil_decision"]
+
+    bivariees: list[dict[str, Any]] = []
+    for v in VARS_BIVARIEES:
+        if v not in A.columns:
+            continue
+        a, b = A.loc[A["y"] == 1, v], A.loc[A["y"] == 0, v]
+        bivariees.append({
+            "variable": v,
+            "mean_y1": float(a.mean()),
+            "mean_y0": float(b.mean()),
+            "p_welch": float(stats.ttest_ind(a, b, equal_var=False).pvalue),
+            "p_mw": float(stats.mannwhitneyu(a, b, alternative="two-sided").pvalue),
+        })
+
+    n_evt = int(A["y"].sum())
+    n_params = len(PREDICTEURS)
+    epv = float(n_evt / n_params) if n_params else 0.0
+
+    lr_stat, lr_ddl, lr_p = test_lr(m4, m1)
+    A_bt = A.copy()
+    A_bt["vol_4_bt"] = A_bt["vol_4"] * np.log(A_bt["vol_4"].clip(lower=1e-8))
+    mbt = smf.logit(FORMULE_FINALE + " + vol_4_bt", data=A_bt).fit(disp=False)
+    bt_p = float(mbt.pvalues["vol_4_bt"])
+
+    coefficients_final = [
+        {
+            "variable": str(name),
+            "coef": float(m4.params[name]),
+            "std_err": float(m4.bse[name]),
+            "z": float(m4.tvalues[name]),
+            "pvalue": float(m4.pvalues[name]),
+        }
+        for name in m4.params.index
+    ]
+
+    prevision = payload.get("prevision") or {
+        "inputs": {},
+        "proba": None,
+        "seuil_decision": seuil_dec,
+        "alerte": False,
+    }
+
+    return {
+        "cadre": {
+            "nb_semaines_hebdo": meta["nb_semaines_hebdo"],
+            "periode": meta["periode"],
+            "source": meta["source"],
+            "seuil_y": float(meta["seuil_y"]),
+            "quantile_seuil": float(meta["quantile_seuil"]),
+            "regle_y": "r <= seuil -> y=1",
+            "split": meta["split"],
+            "echantillons": payload["echantillons"],
+        },
+        "preliminaire": {
+            "taux_evenement": float(A["y"].mean()),
+            "evenements": n_evt,
+            "epv": epv,
+            "n_params": n_params,
+            "epv_ok": epv >= 10,
+            "bivariees": bivariees,
+        },
+        "estimation": {
+            "formule_initiale": FORMULE_INITIALE,
+            "formule_finale": FORMULE_FINALE,
+            "llr": float(m4.llr),
+            "llr_pvalue": float(m4.llr_pvalue),
+            "mcfadden": float(m4.prsquared),
+            "aic": float(m4.aic),
+            "vif": payload["modele"]["vif"],
+            "lr_final_vs_initial": {
+                "lr": lr_stat,
+                "ddl": lr_ddl,
+                "pvalue": lr_p,
+            },
+            "box_tidwell_vol4_pvalue": bt_p,
+            "coefficients_final": coefficients_final,
+        },
+        "validation": {
+            "seuil_decision": payload["validation"]["seuil_decision"],
+            "youden": payload["validation"]["youden"],
+            "discrimination": payload["validation"]["discrimination"],
+            "hosmer_lemeshow": payload["validation"]["hosmer_lemeshow"],
+            "confusion": payload["validation"]["confusion"],
+        },
+        "interpretation": {
+            "odds_ratios": payload["modele"]["odds_ratios"],
+        },
+        "prevision": prevision,
+    }
+
+
 @app.get("/api/dashboard")
 def dashboard() -> dict[str, Any]:
-    return get_bundle()["payload"]
+    bundle = get_bundle()
+    out = copy.deepcopy(bundle["payload"])
+    out["analyse"] = _build_analyse(bundle)
+    return out
 
 
 @app.get("/api/roc")
