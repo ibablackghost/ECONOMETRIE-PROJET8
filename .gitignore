@@ -8,3 +8,6 @@ __pycache__
 *.pyz
 *.pywz
 *.pyzw
+node_modules/
+frontend/dist/
+.DS_Store
