@@ -1244,7 +1244,17 @@ def page_donnees() -> None:
             ):
                 st.session_state.sika_days = d
                 st.rerun()
-    if st.button("Récupérer cotation Sika + réentraîner", type="primary", use_container_width=True):
+    if st.session_state.get("sika_msg"):
+        st.success(st.session_state.pop("sika_msg"))
+    if st.session_state.get("sika_err"):
+        st.error(st.session_state.pop("sika_err"))
+
+    if st.button(
+        "Récupérer cotation Sika + réentraîner",
+        type="primary",
+        use_container_width=True,
+        key="btn_sika_refresh",
+    ):
         with st.spinner("Appel Sikafinance…"):
             try:
                 info = refresh_from_sika(
@@ -1254,13 +1264,15 @@ def page_donnees() -> None:
                 )
                 _invalidate()
                 merge = info["merge"]
-                st.success(
-                    f"+{merge['ajoutees']} jour(s) · dernière {merge['derniere_date']} · "
-                    f"{merge['total']} lignes"
+                st.session_state["sika_msg"] = (
+                    f"Sika OK · +{merge['ajoutees']} jour(s) · "
+                    f"dernière {merge['derniere_date']} · {merge['total']} lignes · "
+                    f"lookback {st.session_state.sika_days} j"
                 )
                 st.rerun()
             except Exception as exc:
-                st.error(f"Échec refresh Sika : {exc}")
+                st.session_state["sika_err"] = f"Échec refresh Sika : {exc}"
+                st.rerun()
 
 
 if page == "Données":
