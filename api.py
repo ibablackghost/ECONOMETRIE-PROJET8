@@ -185,7 +185,7 @@ def _build_analyse(bundle: dict[str, Any]) -> dict[str, Any]:
             "bivariees": bivariees,
         },
         "estimation": {
-            "formule_initiale": FORMULE_INITIALE,
+            "formule_initiale": meta.get("formule_initiale", FORMULE_INITIALE),
             "formule_finale": FORMULE_FINALE,
             "llr": float(m4.llr),
             "llr_pvalue": float(m4.llr_pvalue),

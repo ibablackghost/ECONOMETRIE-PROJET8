@@ -24,7 +24,7 @@ from statsmodels.stats.outliers_influence import variance_inflation_factor
 # ---------------------------------------------------------------------------
 DATA_DIR = Path(__file__).resolve().parent / "data"
 SYNTHETIC_NAME = "brvm_composite_synthetique.csv"
-DEFAULT_NAME = "brvm_composite_sika.csv"  # données réelles Sikafinance (depuis 2014)
+DEFAULT_NAME = "brvm_composite_reel.csv"  # BRVM Composite depuis 1998 (Volume optionnel)
 DATA_PATH = DATA_DIR / DEFAULT_NAME
 QUANTILE_SEUIL = 0.10  # 10e centile des rendements (apprentissage uniquement)
 SPLIT = (0.60, 0.20, 0.20)  # apprentissage / validation / test
@@ -109,6 +109,43 @@ def meilleur_seuil(y, p):
     youden = tpr - fpr
     i = int(np.argmax(youden))
     return float(thresholds[i]), float(youden[i])
+
+
+def choisir_seuil(y, p, cout_fp: float = 0.15):
+    """
+    Seuil de décision (esprit ch.7) : compromis détection / fausses alertes.
+
+    Sur validation, parmi les seuils (probas prédites) qui attrapent >=1 événement,
+    on maximise  TP - cout_fp * FP  (pénalise les fausses alertes).
+    Retourne aussi le Youden pur pour comparaison pédagogique.
+    """
+    y = np.asarray(y).astype(int)
+    p = np.asarray(p, dtype=float)
+    seuil_youden, score_youden = meilleur_seuil(y, p)
+
+    # Grille dense = toutes les probas de validation (+ Youden)
+    candidates = np.unique(np.concatenate([p, [seuil_youden]]))
+    best_s = float(seuil_youden)
+    best_score = -np.inf
+    for s in candidates:
+        if not np.isfinite(s):
+            continue
+        c = confusion_dict(y, p, float(s))
+        if c["tp"] < 1:
+            continue
+        score = c["tp"] - cout_fp * c["fp"]
+        # égalité → seuil plus haut (moins d'alertes)
+        if score > best_score or (np.isclose(score, best_score) and float(s) > best_s):
+            best_score = float(score)
+            best_s = float(s)
+
+    return {
+        "seuil_decision": best_s,
+        "score_metier": float(best_score) if np.isfinite(best_score) else None,
+        "cout_fp": cout_fp,
+        "seuil_youden": float(seuil_youden),
+        "youden": float(score_youden),
+    }
 
 
 def confusion_dict(y, p, seuil: float) -> dict[str, int]:
@@ -305,6 +342,29 @@ def _split_meta(d: pd.DataFrame) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Pipeline (pour API + CLI)
 # ---------------------------------------------------------------------------
+def _formule_initiale(A: pd.DataFrame) -> str:
+    """
+    Modèle large pour comparaison (ch.4).
+    Retire les variables quasi-constantes (ex. Volume=0 → vol_log/vol_chg).
+    """
+    candidats = [
+        "r_lag1", "r_lag2", "r_lag4", "vol_4", "vol_8", "vol_log", "vol_chg",
+    ]
+    gardes = []
+    for v in candidats:
+        if v not in A.columns:
+            continue
+        s = A[v]
+        if s.nunique(dropna=True) <= 1:
+            continue
+        if float(s.std(ddof=0)) == 0.0:
+            continue
+        gardes.append(v)
+    if not gardes:
+        gardes = [c for c in PREDICTEURS if c in A.columns] or ["vol_4"]
+    return "y ~ " + " + ".join(gardes)
+
+
 def entrainer(data_path: Path | None = None) -> dict[str, Any]:
     """Entraîne le logit et retourne un bundle sérialisable + modèle."""
     path = Path(data_path) if data_path is not None else get_active_data_path()
@@ -317,7 +377,7 @@ def entrainer(data_path: Path | None = None) -> dict[str, Any]:
     panel = construire_features(hebdo, seuil_y)
     A, V, T = split_chronologique(panel)
 
-    f1 = "y ~ r_lag1 + r_lag2 + r_lag4 + vol_4 + vol_8 + vol_log + vol_chg"
+    f1 = _formule_initiale(A)
     m1 = smf.logit(f1, data=A).fit(disp=False)
     m4 = smf.logit(FORMULE_FINALE, data=A).fit(disp=False)
 
@@ -329,7 +389,9 @@ def entrainer(data_path: Path | None = None) -> dict[str, Any]:
     }
 
     p_A, p_V, p_T = m4.predict(A), m4.predict(V), m4.predict(T)
-    seuil_dec, youden = meilleur_seuil(V["y"], p_V)
+    choix_seuil = choisir_seuil(V["y"], p_V)
+    seuil_dec = choix_seuil["seuil_decision"]
+    youden = choix_seuil["youden"]
 
     or_table = np.exp(pd.concat([m4.params, m4.conf_int()], axis=1))
     or_table.columns = ["OR", "IC_inf", "IC_sup"]
@@ -343,13 +405,17 @@ def entrainer(data_path: Path | None = None) -> dict[str, Any]:
         for idx, row in or_table.iterrows()
     }
 
+    date_csv = derniere_date_csv(path)
     series = [
         {"date": str(i.date()), "cloture": float(hebdo.loc[i, "Cloture"]), "r": float(hebdo.loc[i, "r"])}
         for i in hebdo.index
     ]
+    # Dernier point du graphe = dernière date réelle du CSV (pas le vendredi W-FRI)
+    if series:
+        series[-1]["date"] = str(date_csv.date())
 
     prevision = prevoir_semaine_suivante(
-        hebdo=hebdo, model=m4, seuil_decision=seuil_dec,
+        hebdo=hebdo, model=m4, seuil_decision=seuil_dec, derniere_date=date_csv,
     )
 
     payload = {
@@ -358,11 +424,13 @@ def entrainer(data_path: Path | None = None) -> dict[str, Any]:
             "nb_semaines_hebdo": int(len(hebdo)),
             "periode": {
                 "debut": str(hebdo.index.min().date()),
-                "fin": str(hebdo.index.max().date()),
+                # Fin affichée = dernière date du CSV, pas le vendredi W-FRI
+                "fin": str(date_csv.date()),
             },
             "seuil_y": seuil_y,
             "quantile_seuil": QUANTILE_SEUIL,
             "formule": FORMULE_FINALE,
+            "formule_initiale": f1,
             "predicteurs": PREDICTEURS,
             "split": {"apprentissage": SPLIT[0], "validation": SPLIT[1], "test": SPLIT[2]},
         },
@@ -381,7 +449,13 @@ def entrainer(data_path: Path | None = None) -> dict[str, Any]:
         },
         "validation": {
             "seuil_decision": seuil_dec,
+            "seuil_youden": choix_seuil["seuil_youden"],
             "youden": youden,
+            "choix_seuil": {
+                "methode": "TP - cout_fp * FP (validation, TP>=1)",
+                "cout_fp": choix_seuil["cout_fp"],
+                "score_metier": choix_seuil["score_metier"],
+            },
             "discrimination": {
                 "apprentissage": discrimination(A["y"], p_A),
                 "validation": discrimination(V["y"], p_V),
@@ -436,21 +510,42 @@ def recharger_modele() -> dict[str, Any]:
     return get_bundle()
 
 
-def features_semaine_suivante(hebdo: pd.DataFrame) -> dict[str, Any]:
+def derniere_date_csv(path: Path | None = None) -> pd.Timestamp:
+    """Dernière date présente dans le CSV quotidien (pas le vendredi W-FRI)."""
+    path = Path(path) if path is not None else get_active_data_path()
+    text = path.read_text(encoding="utf-8-sig", errors="replace")[:4096]
+    sep = _detect_sep(text)
+    raw = pd.read_csv(path, sep=sep, usecols=[0])
+    if raw.shape[1] == 0:
+        raise ValueError(f"CSV sans colonne Date : {path}")
+    col = raw.columns[0]
+    dates = pd.to_datetime(raw[col], format="%Y-%m-%d", errors="coerce")
+    if dates.isna().mean() > 0.2:
+        dates = pd.to_datetime(raw[col], dayfirst=True, errors="coerce")
+    dates = dates.dropna()
+    if dates.empty:
+        raise ValueError(f"Aucune date valide dans {path}")
+    return pd.Timestamp(dates.max())
+
+
+def features_semaine_suivante(
+    hebdo: pd.DataFrame,
+    derniere_date: pd.Timestamp | None = None,
+) -> dict[str, Any]:
     """
-    Construit les prédicteurs pour la semaine *après* la dernière semaine observée.
-    Même logique que construire_features (rolling vol_4), appliquée en t = T+1.
+    Construit les prédicteurs pour la semaine *après* la dernière observation.
+    Les dates affichées = dernière date du CSV (Excel), pas le label W-FRI.
     """
     if len(hebdo) < 4:
         raise ValueError("Il faut au moins 4 semaines pour prévoir la suivante.")
 
     r = hebdo["r"]
-    derniere = hebdo.index.max()
-    # Semaines agrégées en W-FRI → la suivante est +1 semaine
-    cible = (derniere + pd.Timedelta(weeks=1)).date()
+    # Affichage : date réelle du fichier, pas le vendredi d'agrégation
+    observee = pd.Timestamp(derniere_date) if derniere_date is not None else hebdo.index.max()
+    cible = (observee + pd.Timedelta(weeks=1)).date()
 
     return {
-        "derniere_semaine_observee": str(derniere.date()),
+        "derniere_semaine_observee": str(observee.date()),
         "semaine_cible": str(cible),
         "vol_4": float(r.iloc[-4:].std(ddof=1)),
     }
@@ -474,18 +569,26 @@ def prevoir_semaine_suivante(
     hebdo: pd.DataFrame | None = None,
     model=None,
     seuil_decision: float | None = None,
+    derniere_date: pd.Timestamp | None = None,
 ) -> dict[str, Any]:
-    """Prévision réelle : dernière semaine Sika → proba de forte baisse la suivante."""
+    """Prévision réelle : dernière date du CSV → proba de forte baisse la semaine suivante."""
+    path = get_active_data_path()
     if hebdo is None or model is None or seuil_decision is None:
         bundle = get_bundle()
         if hebdo is None:
-            hebdo = charger_hebdo(get_active_data_path())
+            hebdo = charger_hebdo(path)
         if model is None:
             model = bundle["model"]
         if seuil_decision is None:
             seuil_decision = bundle["seuil_decision"]
 
-    feats = features_semaine_suivante(hebdo)
+    if derniere_date is None:
+        try:
+            derniere_date = derniere_date_csv(path)
+        except Exception:
+            derniere_date = hebdo.index.max()
+
+    feats = features_semaine_suivante(hebdo, derniere_date=derniere_date)
     X = pd.DataFrame([{k: feats[k] for k in PREDICTEURS}])
     proba = float(model.predict(X).iloc[0])
     return {
@@ -589,8 +692,9 @@ def main():
         ok = "(OK)" if hl_info["pvalue"] > 0.05 else "(mauvaise calibration)"
         print(f"  [{label}] HL={hl_info['hl']:.2f}  p={hl_info['pvalue']:.4f}  {ok}")
 
-    print(f"\nSeuil de décision (max Youden sur validation) = {seuil_dec:.3f} "
-          f"(Youden={youden:.3f})")
+    print(f"\nSeuil de décision (compromis métier, validation) = {seuil_dec:.3f}")
+    print(f"  (Youden pur serait {p['validation'].get('seuil_youden', seuil_dec):.3f}, "
+          f"score Youden={youden:.3f})")
 
     for label, y, prob in [("validation", V["y"], p_V), ("test", T["y"], p_T)]:
         pred = (prob > seuil_dec).astype(int)
@@ -616,8 +720,8 @@ def main():
     print("CHAPITRE 7 — Prévision (semaine suivante, données réelles)")
     print("-" * 70)
     prev = p["prevision"]
-    print(f"Dernière semaine observée : {prev['derniere_semaine_observee']}")
-    print(f"Semaine cible             : {prev['semaine_cible']}")
+    print(f"Dernière date (CSV)       : {prev['derniere_semaine_observee']}")
+    print(f"Semaine cible (+7 jours)  : {prev['semaine_cible']}")
     print("Inputs (issus de Sika) :")
     for k, v in prev["inputs"].items():
         print(f"  {k:8s} = {v:.6f}")
