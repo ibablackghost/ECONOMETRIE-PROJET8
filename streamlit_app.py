@@ -97,7 +97,12 @@ section[data-testid="stSidebar"] > div {
     linear-gradient(180deg, var(--bg-rail-2), var(--bg-rail)) !important;
 }
 section[data-testid="stSidebar"] { border-right: 0 !important; }
-section[data-testid="stSidebar"] * { color: #e7f2ed !important; }
+section[data-testid="stSidebar"] p,
+section[data-testid="stSidebar"] span,
+section[data-testid="stSidebar"] label,
+section[data-testid="stSidebar"] .stMarkdown {
+  color: #e7f2ed !important;
+}
 section[data-testid="stSidebar"] .stCaption { color: rgba(231,242,237,0.62) !important; }
 /* Nav type React : sans pastilles radio */
 section[data-testid="stSidebar"] [data-baseweb="radio"] > div:first-child {
@@ -108,6 +113,7 @@ section[data-testid="stSidebar"] .stRadio label {
   padding: 0.8rem 0.9rem !important;
   margin-bottom: 0.35rem;
   background: transparent;
+  color: #e7f2ed !important;
 }
 section[data-testid="stSidebar"] .stRadio label:hover {
   background: rgba(255,255,255,0.06);
@@ -119,6 +125,26 @@ section[data-testid="stSidebar"] .stRadio [aria-checked="true"] {
 section[data-testid="stSidebar"] code {
   background: rgba(0,0,0,0.22) !important;
   color: #7dd3b8 !important;
+}
+/* Boutons sidebar : contraste OK (plus de texte clair sur fond blanc) */
+section[data-testid="stSidebar"] .stButton > button,
+section[data-testid="stSidebar"] .stButton > button[kind="secondary"],
+section[data-testid="stSidebar"] .stButton > button[kind="tertiary"],
+section[data-testid="stSidebar"] .stButton > button:not([kind]),
+section[data-testid="stSidebar"] .stButton > button[kind="primary"] {
+  background: #0f7a5f !important;
+  border: 1px solid rgba(255,255,255,0.18) !important;
+  color: #ffffff !important;
+  font-weight: 650 !important;
+}
+section[data-testid="stSidebar"] .stButton > button:hover {
+  background: #0c6a52 !important;
+  color: #ffffff !important;
+}
+section[data-testid="stSidebar"] .stButton > button p,
+section[data-testid="stSidebar"] .stButton > button span,
+section[data-testid="stSidebar"] .stButton > button div {
+  color: #ffffff !important;
 }
 
 .rail-brand {
@@ -587,7 +613,7 @@ with st.sidebar:
         """,
         unsafe_allow_html=True,
     )
-    if st.button("Rafraîchir", use_container_width=True):
+    if st.button("Rafraîchir", type="primary", use_container_width=True):
         _invalidate()
         st.rerun()
 
