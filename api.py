@@ -10,6 +10,7 @@ Docs interactives : http://127.0.0.1:8001/docs
 from __future__ import annotations
 
 import copy
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -17,13 +18,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import statsmodels.formula.api as smf
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from scipy import stats
 
 from brvm import (
     DATA_DIR,
+    DEFAULT_NAME,
     FORMULE_FINALE,
     PREDICTEURS,
     get_active_data_path,
@@ -35,6 +37,7 @@ from brvm import (
     set_active_data_path,
     test_lr,
 )
+from sika_refresh import refresh_from_sika
 
 # Enrichissement dashboard uniquement (ne modifie pas brvm.py / code cours)
 FORMULE_INITIALE = "y ~ r_lag1 + r_lag2 + r_lag4 + vol_4 + vol_8 + vol_log + vol_chg"
@@ -80,6 +83,24 @@ class PredictResponse(BaseModel):
 
 class UseDataRequest(BaseModel):
     name: str = Field(..., description="Nom du fichier dans data/, ex. brvm_reel.csv")
+
+
+class RefreshSikaRequest(BaseModel):
+    days: int = Field(90, ge=7, le=365, description="Lookback Sika en jours")
+    file: str = Field(
+        DEFAULT_NAME,
+        description="CSV cible dans data/ (défaut brvm_composite_reel.csv)",
+    )
+    retrain: bool = Field(True, description="Réentraîner le modèle après merge")
+
+
+def _check_refresh_token(x_refresh_token: str | None) -> None:
+    """Si BRVM_REFRESH_TOKEN est défini, exige le même header X-Refresh-Token."""
+    expected = os.environ.get("BRVM_REFRESH_TOKEN", "").strip()
+    if not expected:
+        return
+    if not x_refresh_token or x_refresh_token.strip() != expected:
+        raise HTTPException(status_code=401, detail="Token de refresh invalide")
 
 
 def _safe_filename(name: str) -> str:
@@ -333,3 +354,26 @@ def data_reset() -> dict[str, Any]:
         "file": path.name,
         "meta": bundle["payload"]["meta"],
     }
+
+
+@app.post("/api/data/refresh-sika")
+def data_refresh_sika(
+    body: RefreshSikaRequest | None = None,
+    x_refresh_token: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """
+    Batch cotation : tire Sikafinance (BRVMC), fusionne le CSV, réentraîne.
+    Protégé par BRVM_REFRESH_TOKEN si la variable d'environnement est définie.
+    """
+    _check_refresh_token(x_refresh_token)
+    req = body or RefreshSikaRequest()
+    target = DATA_DIR / Path(req.file).name
+    try:
+        result = refresh_from_sika(
+            target=target,
+            lookback_days=req.days,
+            retrain=req.retrain,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return result

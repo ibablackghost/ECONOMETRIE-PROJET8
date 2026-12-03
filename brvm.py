@@ -329,11 +329,17 @@ def split_chronologique(df: pd.DataFrame, ratios=SPLIT):
     return A, V, T
 
 
-def _split_meta(d: pd.DataFrame) -> dict[str, Any]:
+def _split_meta(
+    d: pd.DataFrame,
+    *,
+    fin_override: pd.Timestamp | None = None,
+) -> dict[str, Any]:
+    """Meta d'un split. fin_override = date CSV réelle si la fin tombe sur un W-FRI partiel."""
+    fin = fin_override if fin_override is not None else d.index.max()
     return {
         "n": int(len(d)),
         "debut": str(d.index.min().date()),
-        "fin": str(d.index.max().date()),
+        "fin": str(pd.Timestamp(fin).date()),
         "taux_y1": float(d["y"].mean()),
         "evenements": int(d["y"].sum()),
     }
@@ -437,7 +443,11 @@ def entrainer(data_path: Path | None = None) -> dict[str, Any]:
         "echantillons": {
             "apprentissage": _split_meta(A),
             "validation": _split_meta(V),
-            "test": _split_meta(T),
+            # Dernière semaine test = W-FRI ; afficher la vraie dernière séance CSV
+            "test": _split_meta(
+                T,
+                fin_override=date_csv if T.index.max() == hebdo.index.max() else None,
+            ),
         },
         "modele": {
             "llr": float(m4.llr),
