@@ -88,8 +88,28 @@ html, body, [class*="css"] {
 }
 
 [data-testid="stHeader"] { background: transparent; }
-[data-testid="stToolbar"] { visibility: hidden; height: 0; }
-#MainMenu, footer { visibility: hidden; }
+/* On garde le bouton d’ouverture de la sidebar visible */
+[data-testid="stToolbar"] {
+  visibility: visible !important;
+  height: auto !important;
+}
+[data-testid="stToolbar"] [data-testid="stToolbarActions"],
+#MainMenu, footer, [data-testid="stStatusWidget"] {
+  visibility: hidden;
+}
+[data-testid="stSidebarCollapsedControl"],
+[data-testid="stExpandSidebarButton"],
+button[kind="header"] {
+  visibility: visible !important;
+  display: flex !important;
+  opacity: 1 !important;
+  z-index: 999 !important;
+  background: #0f7a5f !important;
+  color: #fff !important;
+  border: 1px solid rgba(15,122,95,0.35) !important;
+  border-radius: 10px !important;
+  box-shadow: var(--shadow) !important;
+}
 
 section[data-testid="stSidebar"] > div {
   background:
@@ -579,6 +599,9 @@ NAV = {
     "Données": "Upload / Sika",
 }
 
+if "page" not in st.session_state:
+    st.session_state.page = "Vue d’ensemble"
+
 with st.sidebar:
     st.markdown(
         """
@@ -597,13 +620,18 @@ with st.sidebar:
         """,
         unsafe_allow_html=True,
     )
-    page = st.radio(
+    side_page = st.radio(
         "Navigation",
         list(NAV.keys()),
+        index=list(NAV.keys()).index(st.session_state.page),
         format_func=lambda k: f"{k}",
         label_visibility="collapsed",
+        key="nav_sidebar",
     )
-    st.caption(NAV[page])
+    if side_page != st.session_state.page:
+        st.session_state.page = side_page
+        st.rerun()
+    st.caption(NAV[st.session_state.page])
     st.markdown(
         f"""
 <div class="rail-foot">
@@ -616,6 +644,27 @@ with st.sidebar:
     if st.button("Rafraîchir", type="primary", use_container_width=True):
         _invalidate()
         st.rerun()
+
+# Nav toujours visible dans le contenu (si sidebar refermée)
+nav_cols = st.columns([6, 1])
+with nav_cols[0]:
+    top_page = st.radio(
+        "Menu",
+        list(NAV.keys()),
+        index=list(NAV.keys()).index(st.session_state.page),
+        horizontal=True,
+        key="nav_top",
+        label_visibility="collapsed",
+    )
+    if top_page != st.session_state.page:
+        st.session_state.page = top_page
+        st.rerun()
+with nav_cols[1]:
+    if st.button("Sync", help="Recharger le modèle", use_container_width=True):
+        _invalidate()
+        st.rerun()
+
+page = st.session_state.page
 
 
 def page_overview(payload: dict[str, Any]) -> None:
