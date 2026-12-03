@@ -11,6 +11,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from api import _build_analyse
 from brvm import (
     DATA_DIR,
     DEFAULT_NAME,
@@ -503,12 +504,20 @@ div[data-testid="stMetric"] {
 
 def _invalidate() -> None:
     get_bundle.cache_clear()
+    load_payload.clear()
+    load_analyse.clear()
     st.cache_data.clear()
 
 
 @st.cache_data(show_spinner="Chargement du modèle…")
 def load_payload() -> dict[str, Any]:
     return get_bundle()["payload"]
+
+
+@st.cache_data(show_spinner="Chargement de l’analyse…")
+def load_analyse() -> dict[str, Any]:
+    """Bloc pédagogique ch.3–7 (identique à l’API / front React)."""
+    return _build_analyse(get_bundle())
 
 
 def num(x: float | None, digits: int = 3) -> str:
@@ -695,32 +704,147 @@ def page_overview(payload: dict[str, Any]) -> None:
 
 
 def page_analyse(payload: dict[str, Any]) -> None:
+    """Affiche tout le pipeline pédagogique (ch.3 → ch.7), aligné sur le code."""
     meta = payload["meta"]
     modele = payload["modele"]
     val = payload["validation"]
+    analyse = load_analyse()
+    pre = analyse["preliminaire"]
+    est = analyse["estimation"]
+    prev = analyse["prevision"]
+
     st.markdown(
         f"""
 <div class="view-header">
   <div>
     <h1>Analyse approfondie</h1>
-    <p>Pipeline logit · <code>{meta['formule']}</code> · initiale
-    <code>{meta.get('formule_initiale', '—')}</code></p>
+    <p>Chapitres 3–7 · <code>{est['formule_finale']}</code> · initiale
+    <code>{est['formule_initiale']}</code> · seuil y = {num(meta['seuil_y'], 4)}
+    (quantile {meta['quantile_seuil']:.0%})</p>
   </div>
 </div>
         """,
         unsafe_allow_html=True,
     )
+
+    # —— Ch.3 Préliminaire ——
+    epv_ok = "OK" if pre.get("epv_ok") else "faible"
+    st.markdown(
+        f"""
+<div class="surface">
+  <div class="section-head"><h2>Chapitre 3 — Préliminaire</h2>
+  <p>EPV {epv_ok}</p></div>
+  <div class="kpi-row" style="margin-bottom:.75rem">
+    <article class="kpi"><span class="kpi-label">Taux y=1 (app.)</span>
+      <strong class="kpi-value">{pct(pre['taux_evenement'])}</strong>
+      <span class="kpi-sub">{pre['evenements']} événements</span></article>
+    <article class="kpi"><span class="kpi-label">EPV</span>
+      <strong class="kpi-value">{num(pre['epv'], 1)}</strong>
+      <span class="kpi-sub">{pre['n_params']} paramètre(s) · seuil ≥ 10</span></article>
+    <article class="kpi"><span class="kpi-label">Seuil y</span>
+      <strong class="kpi-value">{num(meta['seuil_y'], 4)}</strong>
+      <span class="kpi-sub">10e centile apprentissage</span></article>
+    <article class="kpi"><span class="kpi-label">Semaines</span>
+      <strong class="kpi-value">{meta['nb_semaines_hebdo']}</strong>
+      <span class="kpi-sub">{meta['source']}</span></article>
+  </div>
+</div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    biv_rows = []
+    for row in pre.get("bivariees") or []:
+        pw = row.get("p_welch")
+        pm = row.get("p_mw")
+        pw_s = "—" if pw is None or (isinstance(pw, float) and pw != pw) else num(pw, 4)
+        pm_s = "—" if pm is None or (isinstance(pm, float) and pm != pm) else num(pm, 4)
+        biv_rows.append(
+            f"<tr><td><code>{row['variable']}</code></td>"
+            f"<td class='tabular'>{num(row['mean_y1'], 4)}</td>"
+            f"<td class='tabular'>{num(row['mean_y0'], 4)}</td>"
+            f"<td class='tabular'>{pw_s}</td>"
+            f"<td class='tabular'>{pm_s}</td></tr>"
+        )
+    st.markdown(
+        f"""
+<div class="surface">
+  <div class="section-head"><h2>Analyses bivariées (apprentissage)</h2>
+  <p>Welch + Mann–Whitney</p></div>
+  <table class="data-table">
+    <thead><tr><th>Variable</th><th>Moy. y=1</th><th>Moy. y=0</th><th>p Welch</th><th>p MW</th></tr></thead>
+    <tbody>{''.join(biv_rows)}</tbody>
+  </table>
+</div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # —— Ch.4 Estimation ——
+    coef_rows = "".join(
+        f"<tr><td><code>{c['variable']}</code></td>"
+        f"<td class='tabular'>{num(c['coef'], 4)}</td>"
+        f"<td class='tabular'>{num(c['std_err'], 4)}</td>"
+        f"<td class='tabular'>{num(c['z'], 3)}</td>"
+        f"<td class='tabular'>{c['pvalue']:.2e}</td></tr>"
+        for c in est.get("coefficients_final") or []
+    )
+    vif_rows = "".join(
+        f"<tr><td><code>{k}</code></td><td class='tabular'>{num(v, 2)}</td></tr>"
+        for k, v in (est.get("vif") or {}).items()
+    )
+    lr_cmp = est.get("lr_final_vs_initial") or {}
     st.markdown(
         f"""
 <div class="kpi-row">
   <article class="kpi"><span class="kpi-label">McFadden R²</span>
-    <strong class="kpi-value">{num(modele['mcfadden'], 4)}</strong></article>
+    <strong class="kpi-value">{num(est['mcfadden'], 4)}</strong></article>
   <article class="kpi"><span class="kpi-label">AIC</span>
-    <strong class="kpi-value">{num(modele['aic'], 1)}</strong></article>
+    <strong class="kpi-value">{num(est['aic'], 1)}</strong></article>
   <article class="kpi"><span class="kpi-label">LR χ²</span>
-    <strong class="kpi-value">{num(modele['llr'], 2)}</strong></article>
-  <article class="kpi"><span class="kpi-label">p (LR)</span>
-    <strong class="kpi-value">{modele['llr_pvalue']:.2e}</strong></article>
+    <strong class="kpi-value">{num(est['llr'], 2)}</strong>
+    <span class="kpi-sub">p = {est['llr_pvalue']:.2e}</span></article>
+  <article class="kpi"><span class="kpi-label">Box–Tidwell vol_4</span>
+    <strong class="kpi-value">{num(est.get('box_tidwell_vol4_pvalue'), 4)}</strong>
+    <span class="kpi-sub">p-value</span></article>
+</div>
+<div class="two-col">
+  <section class="surface" style="margin:0">
+    <div class="section-head"><h2>Chapitre 4 — Coefficients</h2></div>
+    <table class="data-table">
+      <thead><tr><th>Variable</th><th>Coef</th><th>Err. std.</th><th>z</th><th>p-value</th></tr></thead>
+      <tbody>{coef_rows}</tbody>
+    </table>
+    <p style="margin:.75rem 0 0;color:var(--ink-2);font-size:.85rem">
+      LR final vs initial : {num(lr_cmp.get('lr'), 3)} (ddl {lr_cmp.get('ddl', '—')},
+      p = {num(lr_cmp.get('pvalue'), 4)}) — simplification acceptable si p élevé.
+    </p>
+  </section>
+  <section class="surface" style="margin:0">
+    <div class="section-head"><h2>VIF (spécif. large)</h2></div>
+    <table class="data-table">
+      <thead><tr><th>Variable</th><th>VIF</th></tr></thead>
+      <tbody>{vif_rows if vif_rows else '<tr><td colspan=2>—</td></tr>'}</tbody>
+    </table>
+  </section>
+</div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # —— Ch.5 Validation ——
+    choix = val.get("choix_seuil") or {}
+    st.markdown(
+        f"""
+<div class="surface">
+  <div class="section-head"><h2>Chapitre 5 — Validation</h2>
+  <p>seuil métier {num(val['seuil_decision'], 4)}</p></div>
+  <p style="color:var(--ink-2);font-size:.9rem;margin:0 0 .85rem">
+    Méthode : {choix.get('methode', '—')} · coût FP = {choix.get('cout_fp', '—')} ·
+    score métier = {num(choix.get('score_metier'), 2)} ·
+    Youden = {num(val.get('youden'), 3)} ·
+    seuil Youden = {num(val.get('seuil_youden'), 4)}
+  </p>
 </div>
         """,
         unsafe_allow_html=True,
@@ -735,7 +859,7 @@ def page_analyse(payload: dict[str, Any]) -> None:
     )
     odds_rows = []
     for name, or_ in (modele.get("odds_ratios") or {}).items():
-        if name == "Intercept" or not isinstance(or_, dict):
+        if not isinstance(or_, dict):
             continue
         odds_rows.append(
             f"<tr><td><code>{name}</code></td>"
@@ -755,7 +879,7 @@ def page_analyse(payload: dict[str, Any]) -> None:
     </table>
   </section>
   <section class="surface" style="margin:0">
-    <div class="section-head"><h2>Odds ratios</h2><p>notation scientifique si besoin</p></div>
+    <div class="section-head"><h2>Odds ratios</h2></div>
     <table class="data-table">
       <thead><tr><th>Variable</th><th>OR</th><th>IC 95 %</th><th>Coef</th></tr></thead>
       <tbody>{''.join(odds_rows)}</tbody>
@@ -791,10 +915,8 @@ def page_analyse(payload: dict[str, Any]) -> None:
         f"<td class='tabular'>{num(info['pvalue'], 4)}</td></tr>"
         for k, info in val["hosmer_lemeshow"].items()
     )
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown(
-            f"""
+    st.markdown(
+        f"""
 <div class="surface">
   <div class="section-head"><h2>Hosmer–Lemeshow</h2></div>
   <table class="data-table">
@@ -802,21 +924,57 @@ def page_analyse(payload: dict[str, Any]) -> None:
     <tbody>{hl_rows}</tbody>
   </table>
 </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with c2:
-        st.markdown(
-            '<div class="surface"><div class="section-head"><h2>ROC — validation</h2></div>',
-            unsafe_allow_html=True,
-        )
-        roc = val["roc"].get("validation") or {}
-        if roc.get("fpr") and roc.get("tpr"):
-            st.line_chart(
-                pd.DataFrame({"FPR": roc["fpr"], "TPR": roc["tpr"]}).set_index("FPR"),
-                height=240,
-            )
-        st.markdown("</div>", unsafe_allow_html=True)
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(
+        '<div class="section-head"><h2>Courbes ROC</h2></div>',
+        unsafe_allow_html=True,
+    )
+    roc_cols = st.columns(3)
+    for col, key in zip(roc_cols, SPLITS):
+        with col:
+            st.caption(SPLIT_LABEL[key])
+            roc = (val.get("roc") or {}).get(key) or {}
+            if roc.get("fpr") and roc.get("tpr"):
+                st.line_chart(
+                    pd.DataFrame({"FPR": roc["fpr"], "TPR": roc["tpr"]}).set_index("FPR"),
+                    height=220,
+                )
+            else:
+                st.info("ROC indisponible")
+
+    # —— Ch.6–7 Interprétation / prévision ——
+    badge = "danger" if prev.get("alerte") else "safe"
+    badge_txt = "ALERTE" if prev.get("alerte") else "Pas d’alerte"
+    inputs_rows = "".join(
+        f"<tr><td><code>{k}</code></td><td class='tabular'>{num(v, 4)}</td></tr>"
+        for k, v in (prev.get("inputs") or {}).items()
+    )
+    st.markdown(
+        f"""
+<div class="surface">
+  <div class="section-head">
+    <h2>Chapitres 6–7 — Interprétation & prévision</h2>
+    <p>{prev.get('derniere_semaine_observee')} → {prev.get('semaine_cible')}</p>
+  </div>
+  <div class="kpi-row">
+    <article class="kpi"><span class="kpi-label">P(forte baisse)</span>
+      <strong class="kpi-value">{pct(prev.get('proba'), 2)}</strong>
+      <span class="kpi-sub">seuil {num(prev.get('seuil_decision'), 4)}</span></article>
+    <article class="kpi"><span class="kpi-label">Décision</span>
+      <strong class="kpi-value"><span class="status-badge {badge}">{badge_txt}</span></strong>
+      <span class="kpi-sub">langage décideur : vigilance, pas certitude</span></article>
+  </div>
+  <table class="data-table">
+    <thead><tr><th>Input</th><th>Valeur</th></tr></thead>
+    <tbody>{inputs_rows}</tbody>
+  </table>
+</div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def page_simulateur(payload: dict[str, Any]) -> None:
