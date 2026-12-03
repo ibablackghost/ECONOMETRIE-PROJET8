@@ -599,8 +599,16 @@ NAV = {
     "Données": "Upload / Sika",
 }
 
-if "page" not in st.session_state:
-    st.session_state.page = "Vue d’ensemble"
+NAV_KEYS = list(NAV.keys())
+if "page" not in st.session_state or st.session_state.page not in NAV:
+    st.session_state.page = NAV_KEYS[0]
+
+
+def _go(page_name: str) -> None:
+    """Change de page sans boucle de rerun entre deux widgets."""
+    if st.session_state.page != page_name:
+        st.session_state.page = page_name
+
 
 with st.sidebar:
     st.markdown(
@@ -620,17 +628,16 @@ with st.sidebar:
         """,
         unsafe_allow_html=True,
     )
-    side_page = st.radio(
-        "Navigation",
-        list(NAV.keys()),
-        index=list(NAV.keys()).index(st.session_state.page),
-        format_func=lambda k: f"{k}",
-        label_visibility="collapsed",
-        key="nav_sidebar",
-    )
-    if side_page != st.session_state.page:
-        st.session_state.page = side_page
-        st.rerun()
+    for name in NAV_KEYS:
+        active = st.session_state.page == name
+        if st.button(
+            name,
+            key=f"side_{name}",
+            use_container_width=True,
+            type="primary" if active else "secondary",
+        ):
+            _go(name)
+            st.rerun()
     st.caption(NAV[st.session_state.page])
     st.markdown(
         f"""
@@ -641,30 +648,18 @@ with st.sidebar:
         """,
         unsafe_allow_html=True,
     )
-    if st.button("Rafraîchir", type="primary", use_container_width=True):
+    if st.button("Rafraîchir", type="primary", use_container_width=True, key="side_refresh"):
         _invalidate()
         st.rerun()
 
-# Nav toujours visible dans le contenu (si sidebar refermée)
-nav_cols = st.columns([6, 1])
-with nav_cols[0]:
-    top_page = st.radio(
-        "Menu",
-        list(NAV.keys()),
-        index=list(NAV.keys()).index(st.session_state.page),
-        horizontal=True,
-        key="nav_top",
-        label_visibility="collapsed",
-    )
-    if top_page != st.session_state.page:
-        st.session_state.page = top_page
-        st.rerun()
-with nav_cols[1]:
-    if st.button("Sync", help="Recharger le modèle", use_container_width=True):
-        _invalidate()
-        st.rerun()
-
-page = st.session_state.page
+# Menu haut : source unique (key="page" = session_state.page)
+page = st.radio(
+    "Menu",
+    NAV_KEYS,
+    horizontal=True,
+    key="page",
+    label_visibility="collapsed",
+)
 
 
 def page_overview(payload: dict[str, Any]) -> None:
